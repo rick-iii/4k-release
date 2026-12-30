@@ -1,0 +1,11 @@
+# Rick-III buildroot source for the SoC "buildroot" case.
+#
+# Release tarball (no git history — selected to keep the fetch fast; see
+# bin/fetch_source.bash for the cache+stage mechanics — the SAME method
+# the "linux" case uses for the kernel source).  The buildroot tree is the
+# pristine upstream release; all Rick-III customization (rickiii kernel
+# config, machine patch, fastfetch package, initramfs overlay) lives in the
+# case's BR2_EXTERNAL tree, so the upstream tree itself is never modified.
+VER=2026.05.2
+SRCS="tbl::https://buildroot.org/downloads/buildroot-2026.05.2.tar.gz"
+CHKSUMS="sha256::f1c8157570bdc452163db2ff109978246cd25b4e93d3c4c9fefaeee3c4d6982d"

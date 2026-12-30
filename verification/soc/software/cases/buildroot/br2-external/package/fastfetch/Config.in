@@ -1,0 +1,13 @@
+config BR2_PACKAGE_FASTFETCH
+	bool "fastfetch"
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	help
+	  A fast and thorough system information fetch tool, written in C.
+	  Used by the Rick-III buildroot case: it is executed on the
+	  auto-login of the initramfs rootfs to show that the kernel, the
+	  userland and the R4000 FPU-booted SoC work end to end.
+
+	  https://github.com/fastfetch-cli/fastfetch
+
+comment "fastfetch needs a toolchain w/ threads"
+	depends on !BR2_TOOLCHAIN_HAS_THREADS

@@ -1,0 +1,551 @@
+diff --git a/arch/mips/Kbuild.platforms b/arch/mips/Kbuild.platforms
+index 41a00fa86..a340de90b 100644
+--- a/arch/mips/Kbuild.platforms
++++ b/arch/mips/Kbuild.platforms
+@@ -32,6 +32,7 @@ platform-$(CONFIG_SIBYTE_BCM112X)	+= sibyte/
+ platform-$(CONFIG_SIBYTE_SB1250)	+= sibyte/
+ platform-$(CONFIG_SIBYTE_BCM1x80)	+= sibyte/
+ platform-$(CONFIG_SNI_RM)		+= sni/
++platform-$(CONFIG_MACH_RICKIII)		+= rickiii/
+ platform-$(CONFIG_MACH_TX49XX)		+= txx9/
+ 
+ # include the platform specific files
+diff --git a/arch/mips/Kconfig b/arch/mips/Kconfig
+index 8555bbf47..4acd6296c 100644
+--- a/arch/mips/Kconfig
++++ b/arch/mips/Kconfig
+@@ -1049,6 +1049,24 @@ config CAVIUM_OCTEON_SOC
+ 		Hikari
+ 	  Say Y here for most Octeon reference boards.
+ 
++config MACH_RICKIII
++	bool "Rick III SoC"
++	select CEVT_R4K
++	select CSRC_R4K
++	select DMA_NONCOHERENT
++	select IRQ_MIPS_CPU
++	select SYS_HAS_CPU_R4X00
++	select SYS_HAS_EARLY_PRINTK
++	select SYS_SUPPORTS_64BIT_KERNEL
++	select SYS_SUPPORTS_32BIT_KERNEL
++	select SYS_SUPPORTS_LITTLE_ENDIAN
++	select USE_GENERIC_EARLY_PRINTK_8250
++	help
++	  The Rick III SoC: a single-issue 8-stage MIPS III (R4000-class)
++	  core, 16 MB main RAM at PA 0x0, 1 MB boot RAM at PA 0x1FC00000
++	  and a 16550 UART at PA 0x1FD00000.  The core implements the R4000
++	  CP0 Count/Compare timer (interrupt IP7 in Cause).
++
+ endchoice
+ 
+ source "arch/mips/alchemy/Kconfig"
+@@ -1069,6 +1086,7 @@ source "arch/mips/sgi-ip27/Kconfig"
+ source "arch/mips/sibyte/Kconfig"
+ source "arch/mips/txx9/Kconfig"
+ source "arch/mips/cavium-octeon/Kconfig"
++source "arch/mips/rickiii/Kconfig"
+ source "arch/mips/loongson2ef/Kconfig"
+ source "arch/mips/loongson32/Kconfig"
+ source "arch/mips/loongson64/Kconfig"
+diff --git a/arch/mips/configs/rickiii_generic_defconfig b/arch/mips/configs/rickiii_generic_defconfig
+new file mode 100644
+index 000000000..feccd9d39
+--- /dev/null
++++ b/arch/mips/configs/rickiii_generic_defconfig
+@@ -0,0 +1,198 @@
++CONFIG_SYSVIPC=y
++CONFIG_POSIX_MQUEUE=y
++CONFIG_HIGH_RES_TIMERS=y
++CONFIG_BPF_SYSCALL=y
++CONFIG_BSD_PROCESS_ACCT=y
++CONFIG_BSD_PROCESS_ACCT_V3=y
++CONFIG_LOG_BUF_SHIFT=15
++CONFIG_PRINTK_TIME=y
++CONFIG_BLK_DEV_INITRD=y
++CONFIG_EXPERT=y
++# CONFIG_SGETMASK_SYSCALL is not set
++CONFIG_MACH_DECSTATION=y
++CONFIG_64BIT=y
++CONFIG_TC=y
++CONFIG_MIPS32_O32=y
++CONFIG_MIPS32_N32=y
++# CONFIG_SUSPEND is not set
++CONFIG_PAGE_SIZE_16KB=y
++# CONFIG_MODULES is not set
++# CONFIG_MODULE_UNLOAD is not set
++# CONFIG_MODULE_SRCVERSION_ALL is not set
++CONFIG_PARTITION_ADVANCED=y
++CONFIG_OSF_PARTITION=y
++# CONFIG_EFI_PARTITION is not set
++# CONFIG_COMPAT_BRK is not set
++CONFIG_TRANSPARENT_HUGEPAGE=y
++CONFIG_NET=y
++CONFIG_PACKET=y
++CONFIG_UNIX=y
++CONFIG_NET_KEY=m
++CONFIG_NET_KEY_MIGRATE=y
++CONFIG_INET=y
++CONFIG_IP_MULTICAST=y
++CONFIG_IP_PNP=y
++CONFIG_IP_PNP_BOOTP=y
++CONFIG_SYN_COOKIES=y
++CONFIG_INET_AH=m
++CONFIG_INET_ESP=m
++CONFIG_INET_IPCOMP=m
++CONFIG_TCP_MD5SIG=y
++CONFIG_IPV6_ROUTER_PREF=y
++CONFIG_IPV6_ROUTE_INFO=y
++CONFIG_INET6_AH=m
++CONFIG_INET6_ESP=m
++CONFIG_INET6_IPCOMP=m
++CONFIG_IPV6_MIP6=m
++CONFIG_IPV6_MULTIPLE_TABLES=y
++CONFIG_IPV6_SUBTREES=y
++CONFIG_NETWORK_SECMARK=y
++CONFIG_IP_SCTP=m
++CONFIG_VLAN_8021Q=m
++# CONFIG_WIRELESS is not set
++CONFIG_DEVTMPFS=y
++CONFIG_DEVTMPFS_MOUNT=y
++# CONFIG_FW_LOADER is not set
++# CONFIG_ALLOW_DEV_COREDUMP is not set
++CONFIG_MTD=m
++CONFIG_MTD_BLOCK=m
++CONFIG_MTD_BLOCK_RO=m
++CONFIG_MTD_MS02NV=m
++CONFIG_BLK_DEV_LOOP=m
++CONFIG_BLK_DEV_RAM=m
++CONFIG_SCSI=y
++CONFIG_BLK_DEV_SD=y
++CONFIG_CHR_DEV_ST=m
++CONFIG_BLK_DEV_SR=m
++CONFIG_CHR_DEV_SG=m
++CONFIG_SCSI_CONSTANTS=y
++CONFIG_SCSI_SPI_ATTRS=m
++CONFIG_ISCSI_TCP=m
++CONFIG_NETDEVICES=y
++# CONFIG_NET_VENDOR_ALACRITECH is not set
++# CONFIG_NET_VENDOR_AMAZON is not set
++CONFIG_DECLANCE=y
++# CONFIG_NET_VENDOR_AQUANTIA is not set
++# CONFIG_NET_VENDOR_ARC is not set
++# CONFIG_NET_VENDOR_BROADCOM is not set
++# CONFIG_NET_VENDOR_CADENCE is not set
++# CONFIG_NET_VENDOR_CAVIUM is not set
++# CONFIG_NET_VENDOR_CORTINA is not set
++# CONFIG_NET_VENDOR_EZCHIP is not set
++# CONFIG_NET_VENDOR_HUAWEI is not set
++# CONFIG_NET_VENDOR_INTEL is not set
++# CONFIG_NET_VENDOR_MARVELL is not set
++# CONFIG_NET_VENDOR_MICREL is not set
++# CONFIG_NET_VENDOR_MICROCHIP is not set
++# CONFIG_NET_VENDOR_MICROSEMI is not set
++# CONFIG_NET_VENDOR_NI is not set
++# CONFIG_NET_VENDOR_NATSEMI is not set
++# CONFIG_NET_VENDOR_NETRONOME is not set
++# CONFIG_NET_VENDOR_QUALCOMM is not set
++# CONFIG_NET_VENDOR_RENESAS is not set
++# CONFIG_NET_VENDOR_ROCKER is not set
++# CONFIG_NET_VENDOR_SAMSUNG is not set
++# CONFIG_NET_VENDOR_SEEQ is not set
++# CONFIG_NET_VENDOR_SOLARFLARE is not set
++# CONFIG_NET_VENDOR_SMSC is not set
++# CONFIG_NET_VENDOR_SOCIONEXT is not set
++# CONFIG_NET_VENDOR_STMICRO is not set
++# CONFIG_NET_VENDOR_SYNOPSYS is not set
++# CONFIG_NET_VENDOR_VIA is not set
++# CONFIG_NET_VENDOR_WIZNET is not set
++# CONFIG_NET_VENDOR_XILINX is not set
++CONFIG_FDDI=y
++CONFIG_DEFZA=y
++CONFIG_DEFXX=y
++# CONFIG_WLAN is not set
++# CONFIG_KEYBOARD_ATKBD is not set
++CONFIG_KEYBOARD_LKKBD=y
++# CONFIG_MOUSE_PS2 is not set
++CONFIG_MOUSE_VSXXXAA=y
++CONFIG_SERIAL_8250=y
++CONFIG_SERIAL_8250_CONSOLE=y
++# CONFIG_HW_RANDOM is not set
++# CONFIG_HWMON is not set
++CONFIG_FB=y
++CONFIG_FB_TGA=y
++CONFIG_FB_PMAG_AA=y
++CONFIG_FB_PMAG_BA=y
++CONFIG_FB_PMAGB_B=y
++CONFIG_DUMMY_CONSOLE_COLUMNS=160
++CONFIG_DUMMY_CONSOLE_ROWS=64
++CONFIG_FRAMEBUFFER_CONSOLE=y
++CONFIG_FRAMEBUFFER_CONSOLE_DETECT_PRIMARY=y
++CONFIG_LOGO=y
++# CONFIG_LOGO_LINUX_CLUT224 is not set
++# CONFIG_HID is not set
++# CONFIG_USB_SUPPORT is not set
++CONFIG_RTC_CLASS=y
++CONFIG_RTC_INTF_DEV_UIE_EMUL=y
++CONFIG_RTC_DRV_CMOS=y
++# CONFIG_MIPS_PLATFORM_DEVICES is not set
++# CONFIG_IOMMU_SUPPORT is not set
++CONFIG_EXT2_FS=y
++CONFIG_EXT2_FS_XATTR=y
++CONFIG_EXT2_FS_POSIX_ACL=y
++CONFIG_EXT2_FS_SECURITY=y
++CONFIG_EXT4_FS=y
++CONFIG_EXT4_FS_POSIX_ACL=y
++CONFIG_EXT4_FS_SECURITY=y
++CONFIG_ISO9660_FS=y
++CONFIG_JOLIET=y
++CONFIG_PROC_KCORE=y
++CONFIG_PROC_CHILDREN=y
++CONFIG_TMPFS=y
++CONFIG_TMPFS_POSIX_ACL=y
++CONFIG_HUGETLBFS=y
++CONFIG_CONFIGFS_FS=y
++CONFIG_UFS_FS=y
++CONFIG_UFS_FS_WRITE=y
++CONFIG_NFS_FS=y
++CONFIG_NFS_V3_ACL=y
++CONFIG_NFS_SWAP=y
++CONFIG_ROOT_NFS=y
++CONFIG_NFSD=m
++CONFIG_NFSD_V3_ACL=y
++# CONFIG_RPCSEC_GSS_KRB5 is not set
++CONFIG_NLS_ISO8859_8=m
++CONFIG_NLS_ASCII=m
++CONFIG_NLS_ISO8859_1=m
++CONFIG_NLS_ISO8859_2=m
++CONFIG_NLS_ISO8859_3=m
++CONFIG_NLS_ISO8859_4=m
++CONFIG_NLS_ISO8859_5=m
++CONFIG_NLS_ISO8859_6=m
++CONFIG_NLS_ISO8859_7=m
++CONFIG_NLS_ISO8859_9=m
++CONFIG_NLS_ISO8859_13=m
++CONFIG_NLS_ISO8859_14=m
++CONFIG_NLS_ISO8859_15=m
++CONFIG_NLS_UTF8=m
++CONFIG_CRYPTO_RSA=m
++CONFIG_CRYPTO_BLOWFISH=m
++CONFIG_CRYPTO_CAMELLIA=m
++CONFIG_CRYPTO_CAST5=m
++CONFIG_CRYPTO_CAST6=m
++CONFIG_CRYPTO_SERPENT=m
++CONFIG_CRYPTO_TWOFISH=m
++CONFIG_CRYPTO_CTS=m
++CONFIG_CRYPTO_LRW=m
++CONFIG_CRYPTO_XTS=m
++CONFIG_CRYPTO_CHACHA20POLY1305=m
++CONFIG_CRYPTO_CCM=m
++CONFIG_CRYPTO_CMAC=m
++CONFIG_CRYPTO_MD4=m
++CONFIG_CRYPTO_RMD160=m
++CONFIG_CRYPTO_SHA512=m
++CONFIG_CRYPTO_WP512=m
++CONFIG_CRYPTO_XCBC=m
++CONFIG_CRYPTO_CRC32=m
++CONFIG_CRYPTO_LZO=m
++CONFIG_CRYPTO_842=m
++CONFIG_CRYPTO_LZ4=m
++CONFIG_CRYPTO_LZ4HC=m
++# CONFIG_CRYPTO_HW is not set
++CONFIG_MAGIC_SYSRQ=y
++# CONFIG_FTRACE is not set
++CONFIG_CMDLINE_BOOL=y
++CONFIG_CMDLINE="console=ttyS0,115200 root=/dev/ram0 rw"
+diff --git a/arch/mips/rickiii/Kconfig b/arch/mips/rickiii/Kconfig
+new file mode 100644
+index 000000000..5e046d87a
+--- /dev/null
++++ b/arch/mips/rickiii/Kconfig
+@@ -0,0 +1,11 @@
++# SPDX-License-Identifier: GPL-2.0-only
++#
++# Rick III SoC sub-options
++#
++# Memory map (physical):
++#   0x0000_0000  main RAM   16 MB   (kernel image @0x00100000)
++#   0x1FC0_0000  boot RAM    1 MB   (reset vector @0xBFC00000)
++#   0x1FD0_0000  UART      4 KB    (16550, AHB-Lite, kseg1)
++#
++# The main MACH_RICKIII bool lives in the System type choice in
++# arch/mips/Kconfig (sourced before this file).  No per-SoC choices yet.
+diff --git a/arch/mips/rickiii/Makefile b/arch/mips/rickiii/Makefile
+new file mode 100644
+index 000000000..2f292143f
+--- /dev/null
++++ b/arch/mips/rickiii/Makefile
+@@ -0,0 +1,5 @@
++# SPDX-License-Identifier: GPL-2.0-only
++#
++# Rick III SoC
++#
++obj-y		:= irq.o reset.o serial.o setup.o time.o
+diff --git a/arch/mips/rickiii/Platform b/arch/mips/rickiii/Platform
+new file mode 100644
+index 000000000..4f0bbc524
+--- /dev/null
++++ b/arch/mips/rickiii/Platform
+@@ -0,0 +1,7 @@
++# SPDX-License-Identifier: GPL-2.0
++#
++# Rick III SoC — kernel load address.
++# The TB loads the image into main RAM at PA 0x00100000; the kseg0
++# (cached) alias of PA 0x00100000 is 0xffffffff80100000.
++#
++load-$(CONFIG_MACH_RICKIII) += 0xffffffff80100000
+diff --git a/arch/mips/rickiii/irq.c b/arch/mips/rickiii/irq.c
+new file mode 100644
+index 000000000..474c6ec68
+--- /dev/null
++++ b/arch/mips/rickiii/irq.c
+@@ -0,0 +1,40 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Rick III SoC — interrupt dispatch.
++ *
++ * The core implements the R4000 interrupt model:
++ *   IP7 = CP0 Count/Compare timer (internal, CEVT_R4K)
++ *   IP3 = 16550 UART interrupt (external int_hw[1])
++ *   IP2 = SoC timer generator (external int_hw[0], testbench only)
++ */
++#include <linux/init.h>
++#include <linux/irq.h>
++#include <linux/interrupt.h>
++
++#include <asm/irq_cpu.h>
++#include <asm/irq_regs.h>
++
++asmlinkage void plat_irq_dispatch(void)
++{
++	unsigned int pending = read_c0_cause() & read_c0_status() & ST0_IM;
++	int irq;
++
++	if (pending & CAUSEF_IP7)
++		irq = MIPS_CPU_IRQ_BASE + 7;
++	else if (pending & CAUSEF_IP3)
++		irq = MIPS_CPU_IRQ_BASE + 3;
++	else if (pending & CAUSEF_IP2)
++		irq = MIPS_CPU_IRQ_BASE + 2;
++	else
++		irq = -1;
++
++	if (irq >= 0)
++		do_IRQ(irq);
++	else
++		spurious_interrupt();
++}
++
++void __init arch_init_irq(void)
++{
++	mips_cpu_irq_init();
++}
+diff --git a/arch/mips/rickiii/reset.c b/arch/mips/rickiii/reset.c
+new file mode 100644
+index 000000000..76b0ab706
+--- /dev/null
++++ b/arch/mips/rickiii/reset.c
+@@ -0,0 +1,33 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Rick III SoC — reset/halt.
++ *
++ * The SoC has no reset controller; restart spins forever (Linux returns
++ * to the bootloader, and in the simulator the TB drives the timeout).
++ */
++#include <linux/io.h>
++#include <linux/pm.h>
++
++#include <asm/reboot.h>
++
++#define RICKIII_UART_BASE	0x1fd00000UL
++#define RICKIII_UART_LSR	0x14
++
++static void rickiii_pm_restart(char *command) {}
++
++static void rickiii_pm_halt(void)
++{
++	/* Print nothing — just loop.  The TB timeout ends the sim. */
++	while (1)
++		;
++}
++
++static int __init rickiii_reboot_setup(void)
++{
++	_machine_restart = rickiii_pm_restart;
++	_machine_halt = rickiii_pm_halt;
++	pm_power_off = rickiii_pm_halt;
++
++	return 0;
++}
++device_initcall(rickiii_reboot_setup);
+diff --git a/arch/mips/rickiii/serial.c b/arch/mips/rickiii/serial.c
+new file mode 100644
+index 000000000..f7dcddaad
+--- /dev/null
++++ b/arch/mips/rickiii/serial.c
+@@ -0,0 +1,57 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Rick III SoC — 16550 UART platform device.
++ *
++ * PA 0x1FD00000, 4 KB, AXI->AHB bridge; registers are one per 32-bit
++ * slot (reg_shift = 2, HADDR[1:0] ignored).  Interrupt IP3.
++ */
++#include <linux/init.h>
++#include <linux/ioport.h>
++#include <linux/platform_device.h>
++#include <linux/serial_8250.h>
++
++#define RICKIII_UART_BASE	0x1fd00000UL
++#define RICKIII_UART_IRQ	(MIPS_CPU_IRQ_BASE + 3)
++
++static struct resource rickiii_uart_resource[] = {
++	{
++		.start	= RICKIII_UART_BASE,
++		.end	= RICKIII_UART_BASE + 0x3f,
++		.flags	= IORESOURCE_MEM,
++	},
++	{
++		.start	= RICKIII_UART_IRQ,
++		.end	= RICKIII_UART_IRQ,
++		.flags	= IORESOURCE_IRQ,
++	},
++};
++
++static struct plat_serial8250_port rickiii_uart_data[] = {
++	{
++		.irq		= RICKIII_UART_IRQ,
++		.uartclk	= 50000000,
++		.iotype		= UPIO_MEM32,
++		.regshift	= 2,
++		.flags		= UPF_IOREMAP | UPF_BOOT_AUTOCONF | UPF_SKIP_TEST,
++		.mapbase	= RICKIII_UART_BASE,
++	},
++	{},
++};
++
++static int __init rickiii_uart_add(void)
++{
++	struct platform_device *pdev;
++
++	pdev = platform_device_alloc("serial8250", -1);
++	if (!pdev)
++		return -ENOMEM;
++
++	pdev->id = PLAT8250_DEV_PLATFORM;
++	pdev->dev.platform_data = rickiii_uart_data;
++
++	platform_device_add_resources(pdev, rickiii_uart_resource,
++				      ARRAY_SIZE(rickiii_uart_resource));
++
++	return platform_device_add(pdev);
++}
++device_initcall(rickiii_uart_add);
+diff --git a/arch/mips/rickiii/setup.c b/arch/mips/rickiii/setup.c
+new file mode 100644
+index 000000000..1ade7f142
+--- /dev/null
++++ b/arch/mips/rickiii/setup.c
+@@ -0,0 +1,51 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Rick III SoC — setup, memory and early console.
++ *
++ * Memory map:
++ *   0x0000_0000  main RAM   64 MB   (kernel loaded @0x00100000 by the TB)
++ *   0x1FC0_0000  boot RAM    1 MB   (reset vector @0xBFC00000)
++ *   0x1FD0_0000  UART      4 KB    (16550, AHB-Lite, kseg1 uncached)
++ *
++ * The simulator loads the kernel image into main RAM at PA 0x00100000
++ * and the boot stub (nothing to do — Linux inits all the R4000 state
++ * itself) jumps straight to the kernel entry point.
++ */
++#include <linux/init.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/ioport.h>
++#include <linux/memblock.h>
++#include <linux/pm.h>
++#include <linux/export.h>
++
++#include <asm/bootinfo.h>
++#include <asm/reboot.h>
++#include <asm/setup.h>
++
++#define RICKIII_PHYS_MEM_START	0x00000000ULL
++#define RICKIII_PHYS_MEM_SIZE	(64ULL << 20)	/* 64 MB */
++#define RICKIII_UART_BASE	0x1fd00000UL
++
++const char *get_system_type(void)
++{
++	return "Rick III SoC (MIPS III, R4000-class)";
++}
++
++void __init prom_init(void)
++{
++	/* The TB loads the whole image into main RAM at PA 0x00100000. */
++	memblock_add(RICKIII_PHYS_MEM_START, RICKIII_PHYS_MEM_SIZE);
++
++	/* Early printk on the SoC 16550, kseg1 (uncached) alias.
++	 * reg_shift == 2: the AHB bridge maps the 16550 registers one per
++	 * 32-bit slot (THR=0x00, LSR=0x14, ...; HADDR[1:0] ignored), so
++	 * serial_in(UART_LSR=5) reads base + (5 << 2) = base + 0x14.
++	 */
++	setup_8250_early_printk_port(CKSEG1ADDR(RICKIII_UART_BASE), 2, 1024);
++}
++
++void __init plat_mem_setup(void)
++{
++	/* Nothing else — no PCI, no northbridge. */
++}
+diff --git a/arch/mips/rickiii/time.c b/arch/mips/rickiii/time.c
+new file mode 100644
+index 000000000..6a7db425e
+--- /dev/null
++++ b/arch/mips/rickiii/time.c
+@@ -0,0 +1,19 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Rick III SoC — time.
++ *
++ * The RTL CP0 Count register increments every cycle and the TB clock is
++ * 20 ns (50 MHz), so mips_hpt_frequency = 50 MHz.  CEVT_R4K uses
++ * Count/Compare for both the clocksource and the clockevent.
++ */
++#include <linux/init.h>
++#include <asm/time.h>
++
++#define RICKIII_HPT_FREQUENCY	50000000U	/* 50 MHz, 20 ns clk */
++
++void __init plat_time_init(void)
++{
++	mips_hpt_frequency = RICKIII_HPT_FREQUENCY;
++
++	/* No external interrupt controller to set up. */
++}
+diff --git a/arch/mips/vdso/Makefile b/arch/mips/vdso/Makefile
+index 00d3ba2c4..c8e12dc67 100644
+--- a/arch/mips/vdso/Makefile
++++ b/arch/mips/vdso/Makefile
+@@ -28,7 +28,7 @@ endif
+ cflags-vdso := $(ccflags-vdso) \
+ 	$(filter -W%,$(filter-out -Wa$(comma)%,$(KBUILD_CFLAGS))) \
+ 	$(filter -std=%,$(KBUILD_CFLAGS)) \
+-	-O3 -g -fPIC -fno-strict-aliasing -fno-common -fno-builtin -G 0 \
++	-O3 -g -mabicalls -fPIC -fno-strict-aliasing -fno-common -fno-builtin -G 0 \
+ 	-mrelax-pic-calls $(call cc-option, -mexplicit-relocs) \
+ 	-fno-stack-protector -fno-jump-tables -DDISABLE_BRANCH_PROFILING \
+ 	$(call cc-option, -fno-asynchronous-unwind-tables)
+diff --git a/fs/kernfs/dir.c b/fs/kernfs/dir.c
+index f594c0cae6bd2..c01bca74a0d2e 100644
+--- a/fs/kernfs/dir.c
++++ b/fs/kernfs/dir.c
+@@ -897,7 +897,7 @@ static struct kernfs_node *kernfs_find_ns(struct kernfs_node *parent,
+ 	lockdep_assert_held(&kernfs_root(parent)->kernfs_rwsem);
+ 
+ 	if (has_ns != (bool)ns) {
+-		WARN(1, KERN_WARNING "kernfs: ns %s in '%s' for '%s'\n",
++		WARN_ONCE(1, KERN_WARNING "kernfs: ns %s in '%s' for '%s'\n",
+ 		     has_ns ? "required" : "invalid", kernfs_rcu_name(parent), name);
+ 		return NULL;
+ 	}

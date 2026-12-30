@@ -1,0 +1,222 @@
+#!/bin/bash
+# buildSim — build the arch-test simulator (VCS or Verilator backend).
+#
+# Usage:
+#   buildSim -d <dir> [-sim vcs|verilator] [-dump vcd|fsdb] [-notrace] [-j <n>]
+#
+#   -d <dir>          Build directory (required)
+#   -sim <simulator>  Backend: vcs (default) | verilator
+#   -dump vcd         Enable VCD waveform dump
+#   -dump fsdb        Enable FSDB waveform dump (VCS only; Verdi PLI needed)
+#   -notrace          Disable the instruction tracer (no mips.trace)
+#   -j <n>            Verilator build jobs (default: nproc)
+#   (no -dump)        No waveform (fastest build)
+#
+# The arch-test simv ALWAYS compiles the FPU in: RICKIII_FPU_ENABLED is
+# defined unconditionally (no build-time fpu switch).  The COP1 unit is
+# therefore ALWAYS present in the simv and active whenever CP0.Status.CU1
+# is set (R4000 semantics); there is no runtime fpu plusarg.  doTests
+# drives the per-case `fpu` tag only as -DENABLE_FPU to the TEST build
+# (so FPU cases assemble their COP1 code).  A define-less build keeps the
+# structural zero-stub fpu_top_dummy, i.e. the exact pre-FPU core.
+#
+# Outputs:
+#   VCS:       <dir>/simv          (run via doTests -sim <dir>)
+#   Verilator: <dir>/simv_verilator (run via doTests -sim <dir> -sim verilator)
+#
+# The Verilator build compiles testbench_top_vl.sv (clock driven by
+# arch_harness.cpp — no #delays, so the standard non-timing flow works with
+# any g++ that supports C++11; Verilator's --timing mode would need a
+# C++20 coroutine-capable compiler).  testbench_top_vl.sv is guarded by the
+# VERILATOR macro (defined automatically by Verilator), so the VCS build
+# (top testbench_top) is unaffected.
+
+SIM="vcs"
+JOBS="$(nproc 2>/dev/null || echo 4)"
+# Dump disabled by default. Enable with -dump vcd or -dump fsdb.
+DUMP_ENABLED=false
+DUMP_FORMAT=""
+TRACE_ENABLED=true
+
+while [ $# -gt 0 ]; do
+    case $1 in
+    -d|--directory)
+        BUILD_DIR="$2"
+        shift 2
+        ;;
+    -sim|--sim)
+        SIM="${2,,}"
+        case "$SIM" in
+            vcs|verilator) shift 2 ;;
+            *) echo "Error: -sim must be vcs or verilator (got '$SIM')"; exit 1 ;;
+        esac
+        ;;
+    -j|--jobs)
+        JOBS="$2"
+        shift 2
+        ;;
+    -dump|--dump)
+        DUMP_ENABLED=true
+        case "${2,,}" in
+            vcd)  DUMP_FORMAT="vcd"; shift 2 ;;
+            fsdb) DUMP_FORMAT="fsdb"; shift 2 ;;
+            *)    DUMP_FORMAT="fsdb"; shift ;;  # default: fsdb
+        esac
+        ;;
+    -notrace|--notrace)
+        TRACE_ENABLED=false
+        shift
+        ;;
+    *)
+        echo "Usage: buildSim -d <dir> [-sim vcs|verilator] [-dump vcd|fsdb] [-notrace] [-j <n>]"
+        echo "  -d <dir>          Build directory (required)"
+        echo "  -sim vcs|verilator  Backend (default vcs)"
+        echo "  -dump vcd         Enable VCD waveform dump"
+        echo "  -dump fsdb        Enable FSDB waveform dump (VCS only)"
+        echo "  -notrace          Disable the instruction tracer (no mips.trace)"
+        echo "  -j <n>            Verilator build jobs (default: nproc)"
+        echo "  (no -dump)        No waveform (fastest build)"
+        exit 1
+        ;;
+    esac
+done
+
+if [ -z "$BUILD_DIR" ]; then
+    echo "Error: -d <dir> is required"
+    exit 1
+fi
+
+if [ "$DUMP_ENABLED" = true ]; then
+    echo "Waveform dump: $DUMP_FORMAT"
+else
+    echo "Waveform dump: disabled"
+fi
+
+if [ "$DUMP_FORMAT" = "fsdb" ] && [ "$SIM" = "verilator" ]; then
+    echo "Error: FSDB dump is VCS-only (Verilator supports VCD). Use -dump vcd."
+    exit 1
+fi
+
+# -----------------------------------------------------------------------
+# Shared file collection (arch-test hierarchy)
+# -----------------------------------------------------------------------
+collect_files() {
+    local out="$1"
+    echo "Collecting testbench"
+    find $RICKIII_HOME/verification/testbenches -type f -name "*.sv" > "$out"
+    echo "Collecting verilog-axi"
+    find $RICKIII_HOME/verification/third_party/verilog-axi -type f -name "*.v" >> "$out"
+    echo "Collecting CPU RTL"
+    find $RICKIII_HOME/rtl/core/ -type f -name "*.v" >> "$out"
+    echo "Collecting FPU RTL"
+    # fpu_top_dummy.v is included with the rest of rtl/fpu (it is the
+    # structural zero-stub selected when +define+RICKIII_FPU_ENABLED is
+    # absent; with the define present the real fpu_top elaborates instead).
+    find $RICKIII_HOME/rtl/fpu/ -type f -name "*.v" >> "$out"
+}
+
+# -----------------------------------------------------------------------
+# VCS backend (original flow)
+# -----------------------------------------------------------------------
+build_vcs() {
+    local NOVAS_HOME=${VERDI_HOME:-}
+    local vcs_elab_opts="-full64 -debug_access+pp -debug_acc+all -debug_region+cell+encrypt -t ps -licqueue"
+    local vlogan_opts="-full64 +v2k -assert svaext"
+
+    local defines
+    if [ "$DUMP_ENABLED" = true ]; then
+        defines="+define+DUMP_${DUMP_FORMAT}"
+    else
+        defines="+define+DUMP_NONE"
+    fi
+    # Shared tracer: point CORE at the arch-test hierarchy; disable trace I/O
+    # when -notrace was given.
+    defines="$defines +define+CORE=testbench_top.u_soc.u_rickiii_top"
+    # FPU is ALWAYS compiled in (no build-time switch, no runtime plusarg);
+    # the unit is active whenever CP0.Status.CU1 is set.  Without the define,
+    # rickiii_top would instantiate the zero-stub fpu_top_dummy.
+    defines="$defines +define+RICKIII_FPU_ENABLED"
+    # rickiii_defines.vh lives at rtl/; `include in rickiii_top/icache/dcache
+    defines="$defines +incdir+$RICKIII_HOME/rtl"
+    if [ "$TRACE_ENABLED" = false ]; then
+        defines="$defines +define+TRACE_DISABLE"
+    fi
+
+    mkdir -p "$BUILD_DIR"
+    collect_files "$BUILD_DIR/filelist.tb.f"
+    echo "  RTL files: $(grep -c '\.v$\|\.sv$' "$BUILD_DIR/filelist.tb.f")"
+
+    cd "$BUILD_DIR"
+    echo "Analyzing design (vlogan)"
+    vlogan -kdb $vlogan_opts -l vlogan.tb.log -f filelist.tb.f -sverilog +vcs+initreg+random $defines || { echo "ERROR: vlogan failed"; exit 1; }
+    echo "Elaborating design (vcs)"
+    vcs $vcs_elab_opts -l elaborate.tb.log -kdb testbench_top -o simv +lint=TFIPC-L +vcs+initreg+random || { echo "ERROR: vcs failed"; exit 1; }
+    cd - > /dev/null
+    echo "Build complete: $BUILD_DIR/simv"
+}
+
+# -----------------------------------------------------------------------
+# Verilator backend
+# The synthesizable testbench top is testbench_top_vl.sv (clock driven by
+# arch_harness.cpp — no #delays, so the standard non-timing flow works with
+# any g++ that supports C++11).  testbench_top_vl.sv is guarded by the
+# VERILATOR macro (defined automatically by Verilator), so the VCS build
+# (top testbench_top) is unaffected.
+# -----------------------------------------------------------------------
+build_verilator() {
+    local defines=""
+    local trace_flags=""
+    local harness_cflags=""
+    if [ "$DUMP_ENABLED" = true ]; then
+        defines="+define+DUMP_${DUMP_FORMAT}"
+        if [ "$DUMP_FORMAT" = "vcd" ]; then
+            trace_flags="--trace --trace-depth ${TRACE_DEPTH:-99}"
+            harness_cflags="-CFLAGS -DVL_TRACE"
+        fi
+    else
+        defines="+define+DUMP_NONE"
+    fi
+    # Shared tracer: point CORE at the Verilator arch-test hierarchy; disable
+    # trace I/O when -notrace was given.
+    defines="$defines +define+CORE=testbench_top_vl.u_soc.u_rickiii_top"
+    # FPU is ALWAYS compiled in (no build-time switch, no runtime plusarg).
+    defines="$defines +define+RICKIII_FPU_ENABLED"
+    # rickiii_defines.vh lives at rtl/; `include in rickiii_top/icache/dcache
+    defines="$defines +incdir+$RICKIII_HOME/rtl"
+    if [ "$TRACE_ENABLED" = false ]; then
+        defines="$defines +define+TRACE_DISABLE"
+    fi
+
+    mkdir -p "$BUILD_DIR"
+    collect_files "$BUILD_DIR/filelist.tb.f"
+    echo "  RTL files: $(grep -c '\.v$\|\.sv$' "$BUILD_DIR/filelist.tb.f")"
+
+    verilator --timescale 1ns/1ps \
+        --cc --exe --build \
+        --top-module testbench_top_vl \
+        -Mdir "$BUILD_DIR/obj_dir" \
+        -o simv_verilator \
+        -Wno-fatal \
+        -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM \
+        -Wno-PINCONNECTEMPTY -Wno-IMPLICIT -Wno-SELRANGE -Wno-UNOPTFLAT -Wno-CASEINCOMPLETE \
+        -j "$JOBS" \
+        $trace_flags \
+        $harness_cflags \
+        -f "$BUILD_DIR/filelist.tb.f" \
+        $defines \
+        "$RICKIII_HOME/verification/testbenches/arch_harness.cpp" || { echo "ERROR: verilator build failed"; exit 1; }
+    # verilator -o is relative to -Mdir; move the executable to the build dir
+    if [ -x "$BUILD_DIR/obj_dir/simv_verilator" ]; then
+        mv -f "$BUILD_DIR/obj_dir/simv_verilator" "$BUILD_DIR/simv_verilator"
+    fi
+    echo "Build complete: $BUILD_DIR/simv_verilator"
+}
+
+# -----------------------------------------------------------------------
+# Dispatch
+# -----------------------------------------------------------------------
+case "$SIM" in
+    vcs)       build_vcs ;;
+    verilator) build_verilator ;;
+    *)         echo "Error: unknown simulator '$SIM'"; exit 1 ;;
+esac

@@ -1,0 +1,20 @@
+diff --git a/src/detection/gpu/d3dkmthk.h b/src/detection/gpu/d3dkmthk.h
+--- a/src/detection/gpu/d3dkmthk.h
++++ b/src/detection/gpu/d3dkmthk.h
+@@ -10,7 +10,6 @@
+     #include <windef.h>
+ #else
+     #include <sys/ioctl.h>
+-    #include <uchar.h>
+     #include <errno.h>
+ 
+ typedef struct _LUID {
+@@ -27,7 +26,7 @@
+ typedef uint16_t USHORT;
+ typedef uint8_t UCHAR;
+ typedef void VOID;
+-typedef char16_t WCHAR;
++typedef unsigned short WCHAR;
+ typedef void* HANDLE;
+ typedef uint8_t BYTE;
+ typedef int32_t BOOL;

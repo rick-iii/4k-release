@@ -1,0 +1,8 @@
+# Rick-III Linux kernel source for the SoC "linux+32" case (32-bit kernel).
+#
+# Same release tarball as the "linux" case: the two cases share ONE cached
+# tarball, but each gets its OWN /tmp stage, so parallel builds never patch
+# a common tree.  See scripts/fetch_source.bash.
+VER=7.1.7
+SRCS="tbl::https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.1.7.tar.xz"
+CHKSUMS="sha256::ca8f2a6884a4d62043e9ab93ac1ab15efc2b6630fe8f768b2ef2ffdf4b5e26df"

@@ -1,0 +1,480 @@
+#!/bin/bash
+
+# runSoC — Compile a SoC software case (hello, dhrystone, coremark, linux…)
+# and run it on the SoC simulation model built by buildSoC.
+#
+# The memory-init layout is NOT passed on the command line: each case
+# declares its build  + memory images in
+#   verification/soc/software/cases/<case>/runSoC.conf
+# which says how to build the case (make target vs. a build script) and
+# which images to load into which memory bank (+MEM_INIT_FILE boot ROM,
+# +MEM_INIT_FILE2 main RAM).  runSoC does everything in one step: build,
+# convert binaries to hex, and simulate.
+#
+# Build cache: the compiled case IMAGE(s) live persistently in
+#   verification/soc/build/<case>/
+# (NOT in the -out dir).  The -out dir only holds per-run artifacts
+# (logs, trace, result), so deleting it while iterating on the RTL does not
+# force a software rebuild — runSoC reuses the cached build.  Use
+#   -clean      to remove only the cached build for this case (no run)
+#   -cleanbuild to wipe the cache and rebuild from scratch before running
+# Script-built cases (linux, linux+32) keep their SOURCE + out-of-tree
+# kbuild in per-case /tmp scratch (/tmp/rickiii-soc/<case>/{stage,build}),
+# which the case build script recreates and cleans up after each run; only
+# the final hex images are copied back into verification/soc/build/<case>.
+#
+# Usage:
+#   runSoC <case> [-sim <simulator>] [-simdir <dir>] [-out <dir>]
+#                 [-timeout <ns>] [-traceout <dir>] [-tracetmp]
+#                 [-endian <el|be>] [-cleanbuild] [-clean]
+#
+# Options:
+#   <case>         Case name from verification/soc/software/cases/.
+#   -sim <sim>     Simulator backend: vcs (default) | verilator.
+#   -simdir <dir>  Build directory from buildSoC (default: bd_soc).
+#   -out <dir>     Output directory (default: soc_results).  Per-run logs,
+#                  trace and socResults.log are written here.
+#   -timeout <ns>  Override the case's default +TIMEOUT_NS.
+#   -cleanbuild    Wipe verification/soc/build/<case> and rebuild, then run.
+#   -clean         Remove the cached build only (verification/soc/build/<case>)
+#                  and exit — does NOT run the sim.
+#
+# The simulator dispatch is expandable: add a run_<name>() function below
+# for each backend in SIMULATORS (kept in sync with bin/buildSoC).
+
+# -----------------------------------------------------------------------
+# Simulator registry (expandable — keep in sync with buildSoC)
+# -----------------------------------------------------------------------
+SIMULATORS="vcs verilator"
+
+# -----------------------------------------------------------------------
+# Usage
+# -----------------------------------------------------------------------
+usage() {
+    cat << EOF
+Usage: runSoC <case> [-sim <simulator>] [-simdir <dir>] [-out <dir>]
+              [-timeout <ns>] [-traceout <dir>] [-tracetmp]
+              [-endian <el|be>] [-cleanbuild] [-clean]
+
+Options:
+  <case>         Case name from verification/soc/software/cases/.
+  -sim <sim>     Simulator backend: ${SIMULATORS} (default: vcs).
+  -simdir <dir>  Build directory from buildSoC (default: bd_soc).
+  -out <dir>     Output directory (default: soc_results).  Per-run
+                 logs/trace are written here.
+  -timeout <ns>  Override the case's default +TIMEOUT_NS.
+  -traceout <d>  Write mips.trace (and output.vcd for waveform builds) to
+                 <dir> instead of the run dir (default: run dir).  Use a
+                 tmpfs path for faster trace I/O on long boots.
+  -tracetmp      Shorthand for -traceout /tmp/rickiii-soc-traces/<case>-<pid>
+                 (tmpfs/ramdisk trace output; <dir> is auto-created).
+  -endian <e>    Run the case as el (default, little-endian) or be
+                 (big-endian): builds the software with -EB and drives the
+                 testbench +ENDIAN plusarg.  A cached case build is wiped
+                 and rebuilt when the requested endian differs from it.
+  -cleanbuild    Wipe the cached build (soc/build/<case>) and rebuild, then run.
+  -clean         Remove the cached build only and exit (no run).
+
+Memory-init images come from the case's runSoC.conf (which RAM bank each
+hex is loaded into), so no -kernel/-loadaddr flags are needed.
+EOF
+    exit 1
+}
+
+# -----------------------------------------------------------------------
+# Parse arguments
+# -----------------------------------------------------------------------
+CASE=""
+SIM="vcs"
+SIMDIR="bd_soc"
+OUTDIR="soc_results"
+TIMEOUT_NS=""
+ENDIAN_MODE="el"
+TRACE_OUT=""
+CLEAN_ONLY=false
+CLEAN_BUILD=false
+
+if [ $# -lt 1 ]; then usage; fi
+CASE="$1"; shift
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        -sim)        SIM="$2";        shift 2 ;;
+        -simdir)     SIMDIR="$2";     shift 2 ;;
+        -out)        OUTDIR="$2";     shift 2 ;;
+        -timeout)    TIMEOUT_NS="$2"; shift 2 ;;
+        -traceout)   TRACE_OUT="$2";  shift 2 ;;
+        -tracetmp)   TRACE_OUT="/tmp/rickiii-soc-traces/$CASE-$$"; shift ;;
+        -endian)     ENDIAN_MODE="$2"; ENDIAN_MODE_SET=true; shift 2 ;;
+        -cleanbuild) CLEAN_BUILD=true; shift ;;
+        -clean)      CLEAN_ONLY=true; shift  ;;
+        *) echo "Unknown option: $1"; usage ;;
+    esac
+done
+
+SIM_OK=0
+for s in $SIMULATORS; do [ "$s" = "$SIM" ] && SIM_OK=1; done
+if [ $SIM_OK -ne 1 ]; then
+    echo "Error: unknown simulator '$SIM' (supported: $SIMULATORS)"
+    exit 1
+fi
+
+# Endian mode: make CFLAGS use -EL/-EB and drive the TB +ENDIAN plusarg.
+# Both the software and the memory model must agree, so they are derived
+# from this single switch.
+case "$ENDIAN_MODE" in
+    el|EL|el-el|little|little-endian|0) ENDIAN="EL"; ENDIAN_VAL="0" ;;
+    be|BE|big|big-endian|1)             ENDIAN="EB"; ENDIAN_VAL="1" ;;
+    *) echo "Error: -endian expects el or be (got '$ENDIAN_MODE')"; exit 1 ;;
+esac
+
+# -----------------------------------------------------------------------
+# Environment
+# -----------------------------------------------------------------------
+if [ -z "$RICKIII_HOME" ]; then
+    RICKIII_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    echo "RICKIII_HOME not set — assuming $RICKIII_HOME"
+fi
+OUTDIR="$(realpath "$OUTDIR")"
+SIMDIR="$(realpath "$SIMDIR")"
+SUMMARY_LOG="$OUTDIR/socResults.log"
+SOFT_DIR="$RICKIII_HOME/verification/soc/software"
+BIN2HEX="$RICKIII_HOME/bin/bin2hex.py"
+CONF="$SOFT_DIR/cases/$CASE/runSoC.conf"
+
+# Persistent per-case build cache (kept across -out dir deletions).
+CASE_BUILD_BASE="$RICKIII_HOME/verification/soc/build"
+CASE_BUILD_DIR="$CASE_BUILD_BASE/$CASE"
+
+# -clean: remove the cached build only, then stop.
+if [ "$CLEAN_ONLY" = true ]; then
+    mkdir -p "$CASE_BUILD_BASE"
+    if [ -d "$CASE_BUILD_DIR" ]; then
+        rm -rf "$CASE_BUILD_DIR"
+        echo "[clean] removed cached build: $CASE_BUILD_DIR"
+    else
+        echo "[clean] no cached build to remove: $CASE_BUILD_DIR"
+    fi
+    exit 0
+fi
+
+if [ ! -f "$CONF" ]; then
+    echo "Error: no runSoC.conf for case '$CASE' (expected $CONF)"
+    echo "       Add one declaring the build method + memory-init images."
+    exit 1
+fi
+
+# -----------------------------------------------------------------------
+# Load the case conf (build method, memory images, default timeout)
+# -----------------------------------------------------------------------
+CASE_BUILD=""              # "make" | "script"
+CASE_BUILD_SCRIPT=""       # used when CASE_BUILD=script (path under cases/<case>/)
+CASE_TIMEOUT_NS=""         # default +TIMEOUT_NS (fallback when -timeout absent)
+CASE_IMAGES=""             # lines: <PLUSARG> <hexfile> [bin->hex load offset]
+CASE_DETECT=""             # ""|"mailbox" | "uart" (see CASE_PASS/FAIL_PATTERN)
+CASE_PASS_PATTERN=""       # uart: console-output egrep pattern -> PASS
+CASE_FAIL_PATTERN=""       # uart: console-output egrep pattern -> FAIL (checked first)
+
+# shellcheck disable=SC1090
+. "$CONF"
+
+# Effective timeout: CLI overrides case default; empty = TB default.
+EFFECTIVE_TIMEOUT_NS="${TIMEOUT_NS:-$CASE_TIMEOUT_NS}"
+
+# -traceout/-tracetmp: redirect mips.trace (and the waveform for -dump
+# builds) to a fast dir such as /tmp (tmpfs), keeping the -out dir for
+# logs only.  The TB tracer + dumpfile reads +TRACE_FILE/+VCD_FILE.
+if [ -n "$TRACE_OUT" ]; then
+    mkdir -p "$TRACE_OUT"
+    TRACE_OUT="$(realpath "$TRACE_OUT")"
+fi
+
+# -----------------------------------------------------------------------
+# run_one_case <case> — generate runSoC.sh and run locally
+# -----------------------------------------------------------------------
+run_one_case() {
+    local CASE_NAME="$1"
+    local OUTPUT_DIR="$OUTDIR/$CASE_NAME"
+    mkdir -p "$OUTPUT_DIR"
+
+    local SCRIPT_PATH="$OUTPUT_DIR/runSoC.sh"
+    local RUN_LOG="$OUTPUT_DIR/runSoC_${CASE_NAME}.log"
+    local RESULT_FILE="$OUTPUT_DIR/runSoC_${CASE_NAME}.result"
+    local IMG_FILE="$OUTPUT_DIR/.memory_images"   # one line per image spec
+
+    # Select the sim binary + invocation for this backend
+    local SIM_EXE
+    case "$SIM" in
+        vcs)       SIM_EXE="$SIMDIR/simv" ;;
+        verilator) SIM_EXE="$SIMDIR/simv_verilator" ;;
+    esac
+
+    # Write the per-image lines: PLUSARG|HEXFILE|OFFSET (OFFSET only used
+    # when the build emits a .bin and runSoC must convert it to .hex).
+    : > "$IMG_FILE"
+    local p h o
+    while read -r p h o; do
+        [ -z "$p" ] && continue
+        printf '%s|%s|%s\n' "$p" "$h" "${o:-0}" >> "$IMG_FILE"
+    done <<< "$CASE_IMAGES"
+
+    cat > "$SCRIPT_PATH" << EOF
+#!/bin/bash
+# Auto-generated by runSoC for case: ${CASE_NAME} (sim: ${SIM})
+
+CASE="${CASE_NAME}"
+CASE_BUILD="${CASE_BUILD}"
+CASE_BUILD_SCRIPT="${CASE_BUILD_SCRIPT}"
+CASE_DETECT="${CASE_DETECT}"
+# runSoC encodes spaces in the TB pattern as underscores (plusargs are
+# whitespace-delimited); the TB decodes them back before matching.
+CASE_PASS_PATTERN="${CASE_PASS_PATTERN// /_}"
+CASE_PASS_PATTERN_RAW="${CASE_PASS_PATTERN}"
+CASE_FAIL_PATTERN="${CASE_FAIL_PATTERN}"
+RICKIII_HOME="${RICKIII_HOME}"
+OUTPUT_DIR="${OUTPUT_DIR}"
+CASE_BUILD_DIR="${CASE_BUILD_DIR}"
+CLEAN_BUILD="${CLEAN_BUILD}"
+RUN_LOG="${RUN_LOG}"
+RESULT_FILE="${RESULT_FILE}"
+SUMMARY_LOG="${SUMMARY_LOG}"
+SIM_EXE="${SIM_EXE}"
+SOFT_DIR="${SOFT_DIR}"
+ENDIAN="${ENDIAN}"
+ENDIAN_VAL="${ENDIAN_VAL}"
+BIN2HEX="${BIN2HEX}"
+EFFECTIVE_TIMEOUT_NS="${EFFECTIVE_TIMEOUT_NS}"
+TRACE_OUT="${TRACE_OUT}"
+IMG_FILE="${IMG_FILE}"
+
+# Per-case /tmp SCRATCH for script-built cases (linux, linux+32): the
+# source stage and the out-of-tree kbuild live under
+# /tmp/rickiii-soc/<case>-<ts>-<pid>-<rand>/ — unique PER INVOCATION, so
+# concurrent runs of the SAME case never share a /tmp build folder.
+# The case build script recreates + cleans these dirs, copying only the
+# final hex images back to the shared CASE_BUILD_DIR.  Nothing persists
+# in /tmp.
+SCRATCH_ROOT="\${SCRATCH_ROOT:-\${TMPDIR:-/tmp}/rickiii-soc/\$CASE-\$(date +%s)-\$\$-\${RANDOM}}"
+STAGE_DIR="\${STAGE_DIR:-\$SCRATCH_ROOT/stage}"
+BUILDDIR="\${BUILDDIR:-\$SCRATCH_ROOT/build}"
+exec > "\$RUN_LOG" 2>&1
+
+echo "=============================================="
+echo "  SoC case: \$CASE"
+echo "  Simulator: ${SIM}"
+echo "  Date: \$(date '+%Y-%m-%d %H:%M:%S')"
+echo "  Run dir:  \$OUTPUT_DIR"
+echo "  Build dir:\$CASE_BUILD_DIR"
+echo "  Scratch:  \$SCRATCH_ROOT (stage \$STAGE_DIR, build \$BUILDDIR)"
+echo "=============================================="
+echo ""
+
+# Step 0: optional clean rebuild of the cached case build
+if [ "\$CLEAN_BUILD" = true ]; then
+    echo "[0/3] Cleaning cached build (\$CASE_BUILD_DIR) ..."
+    rm -rf "\$CASE_BUILD_DIR"
+fi
+mkdir -p "\$CASE_BUILD_DIR"
+
+# The case build bakes the endian into CFLAGS (-EL/-EB) and make does not
+# track flag changes, so a cache built for the other endian would silently
+# link stale objects.  Record the endian in the build dir and wipe it on a
+# mismatch (per-endian object dirs would be cleaner but the cases are small).
+ENDIAN_MARK="\$CASE_BUILD_DIR/.endian"
+# A missing marker on a non-empty build dir means the cache predates this
+# check (or was copied in), so its endian is unknown — wipe it rather than
+# risk running -EB objects with +ENDIAN=0 (silent garbage, no console output).
+if [ -f "\$ENDIAN_MARK" ]; then MARK_ENDIAN="\$(cat "\$ENDIAN_MARK")"; else MARK_ENDIAN=""; fi
+if [ "\$MARK_ENDIAN" != "\$ENDIAN" ] && [ -n "\$(ls -A "\$CASE_BUILD_DIR" 2>/dev/null)" ]; then
+    echo "  endian \${MARK_ENDIAN:-unknown} -> \$ENDIAN : rebuilding the case"
+    rm -rf "\$CASE_BUILD_DIR"
+    mkdir -p "\$CASE_BUILD_DIR"
+fi
+
+# Step 1: build the case (per-case method from runSoC.conf)
+echo "[1/3] Building \$CASE ..."
+case "\$CASE_BUILD" in
+    script)
+        # e.g. linux: build_linux.sh emits boot_stub.hex + vmlinux.hex
+        # directly (its own bin2hex conversions, with baked-in offsets).
+        # Source stage + kbuild are per-case /tmp SCRATCH (see above); the
+        # build script cleans them up and copies the images into
+        # \$CASE_BUILD_DIR, so nothing here needs the shared filesystem.
+        ( cd "\$SOFT_DIR/cases/\$CASE" && \
+          STAGE_DIR="\$STAGE_DIR" BUILDDIR="\$BUILDDIR" \
+          bash "\$CASE_BUILD_SCRIPT" "\$CASE_BUILD_DIR" "\$RICKIII_HOME" ) 2>&1
+        ;;
+    *)
+        # Generic make target: <case>.bin -> <case>.hex converted in step 2.
+        make -C "\$SOFT_DIR" "\$CASE" OUTPUT_DIR="\$CASE_BUILD_DIR" \
+             ENDIAN="\$ENDIAN" 2>&1
+        ;;
+esac
+if [ \$? -ne 0 ]; then
+    echo "ERROR: build failed for \$CASE"
+    STATUS="BUILD_FAIL"
+    echo "  Result: \$STATUS"
+    echo "\$STATUS" > "\$RESULT_FILE"
+    exit 1
+fi
+# The build succeeded for this endian: record it so the NEXT run can tell a
+# same-endian cache (reusable) from a cross-endian one (must be wiped above).
+echo "\$ENDIAN" > "\$ENDIAN_MARK"
+
+# Step 2: map the case's memory images to +MEM_INIT_FILE(/2) sim plusargs
+# <plusarg>|<hexfile>|<offset>.  If the build produced a .bin instead of the
+# declared .hex, convert it at <offset> first.  Images come from the cached
+# build dir so a rebuilt RTL run does not require rebuilding the software.
+echo ""
+echo "[2/3] Preparing memory images ..."
+SIM_PLUSARGS=""
+while IFS='|' read -r PLUSARG HEXFILE OFFSET; do
+    [ -z "\$PLUSARG" ] && continue
+    HEXPATH="\$CASE_BUILD_DIR/\$HEXFILE"
+    BINBASE="\${HEXFILE%.hex}"
+    if [ ! -f "\$HEXPATH" ] || [ "\$CASE_BUILD_DIR/\${BINBASE}.bin" -nt "\$HEXPATH" ]; then
+        if [ -f "\$CASE_BUILD_DIR/\${BINBASE}.bin" ]; then
+            echo "  converting \$BINBASE.bin -> \$HEXFILE (offset 0x\$OFFSET)"
+            "\$BIN2HEX" -o "\$OFFSET" "\$CASE_BUILD_DIR/\${BINBASE}.bin" 2>&1
+            if [ \$? -ne 0 ]; then
+                echo "ERROR: bin2hex failed for \$HEXFILE"
+                STATUS="HEX_FAIL"
+                echo "  Result: \$STATUS"
+                echo "\$STATUS" > "\$RESULT_FILE"
+                exit 1
+            fi
+            # bin2hex.py writes <binbase>.hex; honour the declared name
+            if [ ! -f "\$HEXPATH" ]; then
+                mv "\$CASE_BUILD_DIR/\${BINBASE}.hex" "\$HEXPATH"
+            fi
+        else
+            echo "ERROR: memory image \$HEXFILE missing (no .hex or .bin produced)"
+            STATUS="BUILD_FAIL"
+            echo "  Result: \$STATUS"
+            echo "\$STATUS" > "\$RESULT_FILE"
+            exit 1
+        fi
+    fi
+    SIM_PLUSARGS="\$SIM_PLUSARGS +\$PLUSARG=\$HEXPATH"
+done < "\$IMG_FILE"
+
+if [ -n "\$EFFECTIVE_TIMEOUT_NS" ]; then
+    SIM_PLUSARGS="\$SIM_PLUSARGS +TIMEOUT_NS=\$EFFECTIVE_TIMEOUT_NS"
+fi
+# -traceout/-tracetmp: put mips.trace (and the waveform, if the sim build
+# dumps VCD) into the requested dir (e.g. /tmp) instead of the run dir.
+if [ -n "\$TRACE_OUT" ]; then
+    SIM_PLUSARGS="\$SIM_PLUSARGS +TRACE_FILE=\$TRACE_OUT/mips.trace +VCD_FILE=\$TRACE_OUT/output.vcd"
+    echo "  trace/waveform -> \$TRACE_OUT"
+fi
+# UART-output-matching detection: tell the TB's UART parser to $finish the
+# sim at the first console line matching the pass pattern (spaces already
+# encoded as underscores), so a uart-detected kernel boot stops at the
+# VFS root-mount error instead of grinding out the whole timeout budget.
+if [ "\$CASE_DETECT" = "uart" ] && [ -n "\$CASE_PASS_PATTERN" ]; then
+    SIM_PLUSARGS="\$SIM_PLUSARGS +UART_MATCH_PATTERN=\$CASE_PASS_PATTERN"
+fi
+
+# Step 3: run the simulation (from the run dir so trace/uart land here)
+echo ""
+echo "[3/3] Running simulation ..."
+echo "  sim:  \$SIM_EXE"
+echo "  args:\$SIM_PLUSARGS"
+echo ""
+
+if [ ! -x "\$SIM_EXE" ]; then
+    echo "ERROR: \$SIM_EXE not found or not executable (run buildSoC first)"
+    STATUS="SIMV_NOT_FOUND"
+    echo "  Result: \$STATUS"
+    echo "\$STATUS" > "\$RESULT_FILE"
+    exit 1
+fi
+
+cd \$OUTPUT_DIR
+\$SIM_EXE +ENDIAN=\$ENDIAN_VAL \$SIM_PLUSARGS 2>&1
+SIMV_EXIT=\$?
+
+echo ""
+echo "=============================================="
+
+# Step 4: detect result
+#   - uart mode (conf CASE_DETECT=uart): score the CONSOLE OUTPUT against
+#     the case's PASS/FAIL egrep patterns first (a failing machine may turn
+#     off its tail end, so the pattern match is the decisive signal; the TB
+#     also $finish'es on the pass pattern, printing "[TB] Test PASSED"),
+#     then fall back to the classic mailbox/[TB] signals.
+#   - default (mailbox): [TB] Test PASSED/FAILED from the magic-address
+#     write, else TIMEOUT/SIM_ERROR/NO_RESULT (unchanged behavior).
+if [ "\$CASE_DETECT" = "uart" ]; then
+    if [ -n "\$CASE_FAIL_PATTERN" ] && grep -qE "\$CASE_FAIL_PATTERN" "\$RUN_LOG"; then
+        STATUS="FAIL"
+    elif [ -n "\$CASE_PASS_PATTERN_RAW" ] && grep -qE "\$CASE_PASS_PATTERN_RAW" "\$RUN_LOG"; then
+        STATUS="PASS"
+    elif grep -q "Test PASSED" "\$RUN_LOG"; then
+        STATUS="PASS"
+    elif grep -q "Test FAILED" "\$RUN_LOG"; then
+        STATUS="FAIL"
+    elif grep -q "TIMEOUT" "\$RUN_LOG"; then
+        STATUS="TIMEOUT"
+    elif [ \$SIMV_EXIT -ne 0 ]; then
+        STATUS="SIM_ERROR"
+    else
+        STATUS="NO_RESULT"
+    fi
+elif grep -q "Test PASSED" "\$RUN_LOG"; then
+    STATUS="PASS"
+elif grep -q "Test FAILED" "\$RUN_LOG"; then
+    STATUS="FAIL"
+elif grep -q "TIMEOUT" "\$RUN_LOG"; then
+    STATUS="TIMEOUT"
+elif [ \$SIMV_EXIT -ne 0 ]; then
+    STATUS="SIM_ERROR"
+else
+    STATUS="NO_RESULT"
+fi
+
+echo "  Case:   \$CASE"
+echo "  Result: \$STATUS"
+echo "=============================================="
+
+echo "Timestamp: \$(date '+%Y-%m-%d %H:%M:%S')" > "\$RESULT_FILE"
+echo "Hostname:  \$(hostname)"            >> "\$RESULT_FILE"
+echo "Case:      \$CASE"                  >> "\$RESULT_FILE"
+echo "Simulator: ${SIM}"                  >> "\$RESULT_FILE"
+echo "Result:    \$STATUS"                >> "\$RESULT_FILE"
+echo "Dir:       \$OUTPUT_DIR"            >> "\$RESULT_FILE"
+
+TIMESTAMP=\$(date '+%Y-%m-%d %H:%M:%S')
+(
+    flock -x 200
+    if [ ! -f "\$SUMMARY_LOG" ]; then
+        printf "%-20s | %-40s | %-12s | %s\n" "Timestamp" "Case" "Simulator" "Status" > "\$SUMMARY_LOG"
+        printf "%s\n" "--------------------+------------------------------------------+--------------+--------" >> "\$SUMMARY_LOG"
+    fi
+    printf "%-20s | %-40s | %-12s | %s\n" "\$TIMESTAMP" "\$CASE" "${SIM}" "\$STATUS" >> "\$SUMMARY_LOG"
+) 200>>"\$SUMMARY_LOG"
+
+exit 0
+EOF
+
+    chmod +x "$SCRIPT_PATH"
+
+    echo "  [local] $CASE ..."
+    "$SCRIPT_PATH"
+    tail -3 "$RUN_LOG" 2>/dev/null
+}
+
+# -----------------------------------------------------------------------
+# Main
+# -----------------------------------------------------------------------
+echo "============================================"
+echo "  runSoC"
+echo "  Case:     $CASE"
+echo "  Simulator: $SIM"
+echo "  Sim dir:  $SIMDIR"
+echo "  Out dir:  $OUTDIR"
+echo "  Build dir: $CASE_BUILD_DIR"
+echo "============================================"
+echo ""
+
+run_one_case "$CASE"

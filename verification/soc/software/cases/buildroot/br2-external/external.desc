@@ -1,0 +1,3 @@
+name: RICKIII
+desc: Rick-III SoC buildroot external tree (rickiii kernel config, machine
+      patch, fastfetch package, initramfs overlay + pass indicator)

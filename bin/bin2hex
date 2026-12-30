@@ -1,0 +1,68 @@
+#!/bin/bash
+
+# Check if filename argument is provided
+if [ $# -ne 1 ]; then
+    echo "Usage: $0 FILENAME.elf"
+    exit 1
+fi
+
+INPUT_FILE="$1"
+
+# Remove extension to get base filename
+BASENAME="${INPUT_FILE%.*}"
+OUTPUT_FILE="${BASENAME}.hex"
+
+# Check if input file exists
+if [ ! -f "$INPUT_FILE" ]; then
+    echo "Error: File '$INPUT_FILE' does not exist."
+    exit 1
+fi
+
+# Create hex output file
+{
+    echo "  @00"
+    
+    # Read the file in 4-byte chunks using dd
+    offset=0
+    while true; do
+        chunk=$(dd if="$INPUT_FILE" bs=1 skip=$offset count=4 2>/dev/null | xxd -p -c 4)
+        
+        if [ -z "$chunk" ]; then
+            break
+        fi
+        
+        # Convert to array of bytes
+        bytes=()
+        for i in $(seq 0 2 $((${#chunk}-1))); do
+            if [ $((i+1)) -lt ${#chunk} ]; then
+                byte=${chunk:$i:2}
+                bytes+=("$byte")
+            fi
+        done
+        
+        # Print the bytes (pad with last byte if less than 4)
+        case ${#bytes[@]} in
+            1)
+                printf " %02s %02s %02s %02s\n" "${bytes[0]}" "00" "00" "00"
+                ;;
+            2)
+                printf " %02s %02s %02s %02s\n" "${bytes[0]}" "${bytes[1]}" "00" "00"
+                ;;
+            3)
+                printf " %02s %02s %02s %02s\n" "${bytes[0]}" "${bytes[1]}" "${bytes[2]}" "00"
+                ;;
+            4)
+                printf " %02s %02s %02s %02s\n" "${bytes[0]}" "${bytes[1]}" "${bytes[2]}" "${bytes[3]}"
+                ;;
+        esac
+        
+        offset=$((offset + 4))
+        
+        # Break if we got less than 4 bytes (end of file)
+        if [ ${#bytes[@]} -lt 4 ]; then
+            break
+        fi
+    done
+} > "$OUTPUT_FILE"
+
+echo "Conversion complete: $OUTPUT_FILE created from $INPUT_FILE"

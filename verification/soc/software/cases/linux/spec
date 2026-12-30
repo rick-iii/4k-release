@@ -1,0 +1,12 @@
+# Rick-III Linux kernel source for the SoC "linux" case (64-bit kernel).
+#
+# Release tarball (no git history — selected to keep the fetch fast; see
+# scripts/fetch_source.bash for the cache+stage mechanics).  This is the
+# same kernel release the Rick-III fpga project validates the identical
+# 0001-rickiii-machine.patch against.  The previous vendored submodule
+# (verification/third_party/linux, 7.2.0-rc7 era master) is replaced by the
+# spec: kernel source is fetched into a shared cache and staged in /tmp per
+# build, never vendored in the repo.
+VER=7.1.7
+SRCS="tbl::https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.1.7.tar.xz"
+CHKSUMS="sha256::ca8f2a6884a4d62043e9ab93ac1ab15efc2b6630fe8f768b2ef2ffdf4b5e26df"

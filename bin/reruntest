@@ -1,0 +1,173 @@
+#!/bin/bash
+# reruntest — Rerun a test case from its result folder.
+#
+# Usage (from case result folder):
+#   reruntest [ -sim <sim_dir> ] [ -timeout <ns> ]
+#
+# The script reads the .hex file and runTest.sh from the current
+# folder to extract the original test parameters, then re-executes
+# the simulation with the original hex file.
+#
+# Examples:
+#   cd results/add-cache-tlb-el-mm
+#   reruntest -sim ../bd_vcd
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CASE_DIR="$(pwd)"
+
+# Parse arguments
+SIM_DIR=""
+TIMEOUT_NS="200000"  # default 200us = 200000ns
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        -sim|--sim)
+            SIM_DIR="$2"
+            shift 2
+            ;;
+        -timeout|--timeout)
+            TIMEOUT_NS="$2"
+            shift 2
+            ;;
+        -h|--help)
+            echo "Usage: reruntest [-sim <sim_dir>] [-timeout <ns>]"
+            echo ""
+            echo "Rerun a test case from its result folder."
+            echo "Must be executed from inside the case result directory."
+            echo ""
+            echo "Options:"
+            echo "  -sim <dir>     Path to simv directory (default: auto-detect)"
+            echo "  -timeout <ns>  Simulation timeout in ns (default: 200000)"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1"
+            exit 1
+            ;;
+    esac
+done
+
+# Find hex file
+HEX_FILE=$(ls "$CASE_DIR"/*.hex 2>/dev/null | head -1)
+if [ -z "$HEX_FILE" ]; then
+    echo "ERROR: No .hex file found in $CASE_DIR"
+    exit 1
+fi
+
+# Find or determine case name
+CASE_NAME=$(basename "$CASE_DIR")
+HEX_BASE=$(basename "$HEX_FILE" .hex)
+
+# Find simv
+if [ -z "$SIM_DIR" ]; then
+    # Auto-detect: look for runTest.sh and extract SIMV_PATH
+    if [ -f "$CASE_DIR/runTest.sh" ]; then
+        SIMV_PATH=$(grep "SIMV_PATH=" "$CASE_DIR/runTest.sh" | head -1 | cut -d'"' -f2)
+        if [ -n "$SIMV_PATH" ] && [ -f "$SIMV_PATH" ]; then
+            SIM_DIR=$(dirname "$SIMV_PATH")
+        fi
+    fi
+    # Fallback: look in common locations
+    if [ -z "$SIM_DIR" ]; then
+        for try in "../bd_vcd" "../bd_file" "../../bd_vcd" "../../bd_file"; do
+            if [ -f "$CASE_DIR/$try/simv" ]; then
+                SIM_DIR="$CASE_DIR/$try"
+                break
+            fi
+        done
+    fi
+fi
+
+if [ -z "$SIM_DIR" ] || [ ! -f "$SIM_DIR/simv" ]; then
+    echo "ERROR: Cannot find simv. Use -sim <dir> to specify."
+    exit 1
+fi
+
+SIMV="$SIM_DIR/simv"
+
+# Read endian mode from case name
+ENDIAN_VAL="0"
+if echo "$CASE_NAME" | grep -qi '\-be'; then
+    ENDIAN_VAL="1"
+fi
+
+# Read TIMER_PERIOD from runTest.sh if available
+TIMER_PERIOD="50"
+if [ -f "$CASE_DIR/runTest.sh" ]; then
+    TP=$(grep "TIMER_PERIOD=" "$CASE_DIR/runTest.sh" | head -1 | cut -d'=' -f2 | tr -d ' ' || true)
+    if [ -n "$TP" ]; then
+        TIMER_PERIOD="$TP"
+    fi
+fi
+
+echo "=============================================="
+echo "  reruntest"
+echo "  Case:     $CASE_NAME"
+echo "  Hex file: $HEX_FILE"
+echo "  Simv:     $SIMV"
+echo "  Endian:   $ENDIAN_VAL"
+echo "  Timeout:  ${TIMEOUT_NS}ns"
+echo "=============================================="
+
+# Create rerun output folder (like a normal case folder)
+RERUN_DIR="$CASE_DIR/rerun"
+rm -rf "$RERUN_DIR"
+mkdir -p "$RERUN_DIR"
+
+LOG_FILE="$RERUN_DIR/doTest_${CASE_NAME}.log"
+RESULT_FILE="$RERUN_DIR/doTest_${CASE_NAME}.result"
+
+# Run simulation from simv directory (VCS requires this)
+echo "[reruntest] Starting simulation..."
+START_TIME=$(date +%s)
+
+(
+    cd "$SIM_DIR"
+    ./simv \
+        +MEM_INIT_FILE="$HEX_FILE" \
+        +ENDIAN="$ENDIAN_VAL" \
+        +TIMER_PERIOD="$TIMER_PERIOD" \
+        > "$LOG_FILE" 2>&1
+)
+SIM_EXIT=$?
+END_TIME=$(date +%s)
+ELAPSED=$((END_TIME - START_TIME))
+
+# Copy generated files from simv dir to rerun dir
+for f in mips.trace output.vcd output.fsdb; do
+    if [ -f "$SIM_DIR/$f" ]; then
+        cp "$SIM_DIR/$f" "$RERUN_DIR/$f"
+    fi
+done
+
+# Determine result
+if grep -qi "Test PASSED" "$LOG_FILE" 2>/dev/null; then
+    RESULT="PASS"
+elif grep -qi "Test FAILED" "$LOG_FILE" 2>/dev/null; then
+    RESULT="FAIL"
+elif grep -qi "TIMEOUT" "$LOG_FILE" 2>/dev/null; then
+    RESULT="TIMEOUT"
+elif [ $SIM_EXIT -ne 0 ]; then
+    RESULT="SIM_ERROR"
+else
+    RESULT="UNKNOWN"
+fi
+
+echo "Timestamp: $(date '+%Y-%m-%d %H:%M:%S')" > "$RESULT_FILE"
+echo "Hostname:  $(hostname)" >> "$RESULT_FILE"
+echo "Case:      $CASE_NAME (rerun)" >> "$RESULT_FILE"
+echo "Hex:       $(basename $HEX_FILE)" >> "$RESULT_FILE"
+echo "Result:    $RESULT" >> "$RESULT_FILE"
+echo "Duration:  ${ELAPSED}s" >> "$RESULT_FILE"
+
+echo ""
+echo "=============================================="
+echo "  reruntest complete"
+echo "  Result:   $RESULT"
+echo "  Duration: ${ELAPSED}s"
+echo "  Log:      $LOG_FILE"
+echo "=============================================="
+
+exit $SIM_EXIT

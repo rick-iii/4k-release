@@ -1,0 +1,228 @@
+#!/bin/bash
+
+# buildSoC — Build the Rick-III SoC simulation model.
+#
+# Usage:
+#   buildSoC [-sim <simulator>] [-d <build_dir>] [-dump vcd|fsdb] [-j <n>]
+#
+# Options:
+#   -sim <sim>   Simulator backend (default: vcs).  See SIMULATORS below.
+#   -d  <dir>    Build directory (default: bd_soc).
+#   -dump <fmt>  Waveform dump: vcd (Verilator + VCS) | fsdb (VCS only).
+#                (no -dump)  No waveform (fastest build).
+#   -j <n>       Verilator parallel build jobs (default: nproc).
+#
+# The simulator dispatch below is expandable: add a <name> entry to the
+# SIMULATORS list and a build_<name>() function to support another
+# simulator.  Every backend consumes the same on-the-fly collected
+# filelist (generated in the build dir, buildSim-style) so the file set
+# always tracks the tree.
+
+# -----------------------------------------------------------------------
+# Simulator registry (expandable)
+# -----------------------------------------------------------------------
+SIMULATORS="vcs verilator"
+
+# -----------------------------------------------------------------------
+# Usage
+# -----------------------------------------------------------------------
+usage() {
+    cat << EOF
+Usage: buildSoC [-sim <simulator>] [-d <build_dir>] [-dump vcd|fsdb] [-j <n>] [-notrace]
+
+Options:
+  -sim <sim>   Simulator backend: ${SIMULATORS} (default: vcs).
+  -d  <dir>    Build directory (default: bd_soc).
+  -dump <fmt>  Waveform dump: vcd | fsdb (VCS only).
+  -j <n>       Verilator build jobs (default: nproc).
+  -notrace     Disable the instruction tracer (no mips.trace) — fastest.
+EOF
+    exit 1
+}
+
+# -----------------------------------------------------------------------
+# Parse arguments
+# -----------------------------------------------------------------------
+SIM="vcs"
+BUILD_DIR="bd_soc"
+DUMP_ENABLED=false
+DUMP_FORMAT=""
+TRACE_ENABLED=true
+JOBS=$(nproc 2>/dev/null || echo 4)
+
+while [ $# -gt 0 ]; do
+    case $1 in
+    -sim)
+        SIM="$2"; shift 2 ;;
+    -d|--directory)
+        BUILD_DIR="$2"; shift 2 ;;
+    -dump|--dump)
+        DUMP_ENABLED=true
+        case "${2,,}" in
+            vcd)  DUMP_FORMAT="vcd"; shift 2 ;;
+            fsdb) DUMP_FORMAT="fsdb"; shift 2 ;;
+            *)    DUMP_FORMAT="fsdb"; shift ;;
+        esac
+        ;;
+    -j)
+        JOBS="$2"; shift 2 ;;
+    -notrace|--notrace)
+        TRACE_ENABLED=false
+        shift ;;
+    -define|--define)
+        EXTRA_DEFINES="${EXTRA_DEFINES:-} $2"; shift 2 ;;
+    *)
+        echo "Unknown option: $1"; usage ;;
+    esac
+done
+EXTRA_DEFINES="${EXTRA_DEFINES:-}"
+
+# Validate simulator
+SIM_OK=0
+for s in $SIMULATORS; do [ "$s" = "$SIM" ] && SIM_OK=1; done
+if [ $SIM_OK -ne 1 ]; then
+    echo "Error: unknown simulator '$SIM' (supported: $SIMULATORS)"
+    exit 1
+fi
+if [ "$SIM" = "vcs" ] && [ "$DUMP_FORMAT" = "fsdb" ] && [ -z "$VERDI_HOME" ]; then
+    echo "Error: -dump fsdb requires VERDI_HOME"
+    exit 1
+fi
+
+# -----------------------------------------------------------------------
+# Environment
+# -----------------------------------------------------------------------
+if [ -z "$RICKIII_HOME" ]; then
+    RICKIII_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+    echo "RICKIII_HOME not set — assuming $RICKIII_HOME"
+fi
+
+# -----------------------------------------------------------------------
+# File collection (buildSim-style: collect on the fly into the build dir)
+# -----------------------------------------------------------------------
+collect_files() {
+    local out="$1"
+    echo "Collecting testbench"
+    find $RICKIII_HOME/verification/soc/tb -type f -name "*.sv" > "$out"
+    find $RICKIII_HOME/verification/soc/tb -type f -name "*.v" >> "$out"
+    echo "Collecting shared tracer"
+    echo "$RICKIII_HOME/verification/testbenches/rickiii_tracer.sv" >> "$out"
+    echo "Collecting verilog-axi"
+    find $RICKIII_HOME/verification/third_party/verilog-axi -type f -name "*.v" >> "$out"
+    echo "Collecting ahb_lite_uart16550"
+    find $RICKIII_HOME/verification/third_party/ahb_lite_uart16550/src -maxdepth 1 -type f -name "*.v" >> "$out"
+    find $RICKIII_HOME/verification/third_party/ahb_lite_uart16550/src/uart16550 -type f -name "*.v" >> "$out"
+    echo "Collecting CPU RTL"
+    find $RICKIII_HOME/rtl/core/ -type f -name "*.v" >> "$out"
+    echo "Collecting FPU RTL"
+    find $RICKIII_HOME/rtl/fpu/ -type f -name "*.v" >> "$out"
+}
+
+mkdir -p "$BUILD_DIR"
+echo "============================================"
+echo "  buildSoC"
+echo "  Simulator: $SIM"
+echo "  Build dir: $BUILD_DIR"
+echo "  Waveform:  $([ "$DUMP_ENABLED" = true ] && echo "$DUMP_FORMAT" || echo disabled)"
+echo "  Trace:     $([ "$TRACE_ENABLED" = true ] && echo enabled || echo disabled)"
+echo "============================================"
+
+# -----------------------------------------------------------------------
+# VCS backend (mirrors bin/buildSim)
+# -----------------------------------------------------------------------
+build_vcs() {
+    local NOVAS_HOME=${VERDI_HOME:-}
+    local vcs_elab_opts="-full64 -debug_access+pp -debug_acc+all -debug_region+cell+encrypt -t ps -licqueue"
+    # The third-party 16550 UART sources carry no `timescale; give VCS an
+    # explicit one (matching the 1ns/1ps core) so mixed files analyze cleanly.
+    local vlogan_opts="-full64 +v2k -assert svaext -timescale=1ns/1ps +incdir+$RICKIII_HOME/verification/third_party/ahb_lite_uart16550/src/uart16550 +incdir+$RICKIII_HOME/rtl"
+
+    local defines
+    if [ "$DUMP_ENABLED" = true ]; then
+        defines="+define+DUMP_${DUMP_FORMAT}"
+    else
+        defines="+define+DUMP_NONE"
+    fi
+    # Shared tracer: point CORE at the VCS SoC hierarchy; disable trace I/O
+    # when -notrace was given.
+    defines="$defines +define+CORE=soc_tb.u_soc.u_rickiii_top"
+    if [ "$TRACE_ENABLED" = false ]; then
+        defines="$defines +define+TRACE_DISABLE"
+    fi
+
+    collect_files "$BUILD_DIR/filelist.soc.f"
+    echo "  RTL files: $(grep -c '\.v$\|\.sv$' "$BUILD_DIR/filelist.soc.f")"
+
+    cd "$BUILD_DIR"
+    echo "Analyzing design (vlogan)"
+    vlogan -kdb $vlogan_opts -l vlogan.soc.log -f filelist.soc.f -sverilog +vcs+initreg+random $defines || { echo "ERROR: vlogan failed"; exit 1; }
+    echo "Elaborating design (vcs)"
+    vcs $vcs_elab_opts -l elaborate.soc.log -kdb soc_tb -o simv +lint=TFIPC-L +vcs+initreg+random || { echo "ERROR: vcs failed"; exit 1; }
+    cd - > /dev/null
+    echo "Build complete: $BUILD_DIR/simv"
+}
+
+# -----------------------------------------------------------------------
+# Verilator backend
+# The synthesizable testbench top is soc_tb_vl.sv (clock driven by
+# soc_harness.cpp — no #delays, so the standard non-timing flow works with
+# any g++ that supports C++11; Verilator's --timing mode would need a
+# C++20 coroutine-capable compiler).  soc_tb_vl.sv is guarded by the
+# VERILATOR macro (defined automatically by Verilator), so the VCS build
+# (top soc_tb) is unaffected.
+# -----------------------------------------------------------------------
+build_verilator() {
+    local defines=""
+    local trace_flags=""
+    local harness_cflags=""
+    if [ "$DUMP_ENABLED" = true ]; then
+        defines="+define+DUMP_${DUMP_FORMAT}"
+        if [ "$DUMP_FORMAT" = "vcd" ]; then
+            trace_flags="--trace --trace-depth ${TRACE_DEPTH:-99}"
+            harness_cflags="-CFLAGS -DVL_TRACE"
+        fi
+    else
+        defines="+define+DUMP_NONE"
+    fi
+    # Shared tracer: point CORE at the Verilator SoC hierarchy; disable
+    # trace I/O when -notrace was given.
+    defines="$defines +define+CORE=soc_tb_vl.u_soc.u_rickiii_top"
+    if [ "$TRACE_ENABLED" = false ]; then
+        defines="$defines +define+TRACE_DISABLE"
+    fi
+
+    collect_files "$BUILD_DIR/filelist.soc.f"
+    echo "  RTL files: $(grep -c '\.v$\|\.sv$' "$BUILD_DIR/filelist.soc.f")"
+
+    verilator --timescale 1ns/1ps \
+        $VERILATOR_EXTRA_FLAGS \
+        -I$RICKIII_HOME/verification/third_party/ahb_lite_uart16550/src/uart16550 \
+        -I$RICKIII_HOME/rtl \
+        --cc --exe --build \
+        --top-module soc_tb_vl \
+        -Mdir "$BUILD_DIR/obj_dir" \
+        -o simv_verilator \
+        -Wno-fatal \
+        -Wno-WIDTHEXPAND -Wno-WIDTHTRUNC -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM \
+        -Wno-PINCONNECTEMPTY -Wno-IMPLICIT -Wno-SELRANGE -Wno-UNOPTFLAT -Wno-CASEINCOMPLETE \
+        -j "$JOBS" \
+        $trace_flags \
+        $harness_cflags \
+        -f "$BUILD_DIR/filelist.soc.f" \
+        $defines \
+        $EXTRA_DEFINES \
+        "$RICKIII_HOME/verification/soc/tb/soc_harness.cpp" || { echo "ERROR: verilator build failed"; exit 1; }
+    # verilator -o is relative to -Mdir; move the executable to the build dir
+    if [ -x "$BUILD_DIR/obj_dir/simv_verilator" ]; then
+        mv -f "$BUILD_DIR/obj_dir/simv_verilator" "$BUILD_DIR/simv_verilator"
+    fi
+    echo "Build complete: $BUILD_DIR/simv_verilator"
+}
+
+# -----------------------------------------------------------------------
+# Dispatch
+# -----------------------------------------------------------------------
+case "$SIM" in
+    vcs)       build_vcs ;;
+    verilator) build_verilator ;;
+esac

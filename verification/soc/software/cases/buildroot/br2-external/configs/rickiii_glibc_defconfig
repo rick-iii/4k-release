@@ -1,0 +1,86 @@
+# RICKIII — buildroot defconfig for the Rick-III SoC (buildroot case).
+#
+# Targets the same kernel source/machine patch/defconfig as the SoC "linux"
+# case, but the rootfs is a buildroot initramfs (embedded in the kernel)
+# that auto-logs-in on ttyS0, runs fastfetch, then writes the pass
+# indicator (PA 0x10000000) via /dev/mem.
+#
+# The upstream buildroot tree is used verbatim; this config picks the
+# BR2_EXTERNAL (RICKIII) tree for the kernel config/patch, the fastfetch
+# package, the rootfs overlay and the post-build script.
+
+# --- architecture/CPU (R4000-class little-endian 64-bit MIPS) ------------
+BR2_mips64el=y
+# MIPS III (R4000) CPU choice (buildroot-patches/0001-arch-mips-add-mips3-
+# r4000-choice.patch): sets the toolchain --with-arch=mips3 at the driver
+# level.  BR2_TARGET_OPTIMIZATION=-mips3 below did NOT reach every build
+# system (fastfetch's meson still emitted SPECIAL2 DCLZ/DCLO = Reserved
+# Instruction on the R4000-spec core -> SIGILL in yyjson).
+BR2_mips_3=y
+BR2_MIPS_CPU_MIPS64=y
+# True 64-bit (n64) userland ABI — matches the Rick-III "linux" case, whose
+# kernel and boot stub are built n64 (-mabi=64).  The default n32 ABI
+# produced an initramfs/toolchain that did NOT match the n64 kernel and the
+# kernel panicked in late sysfs init; n64 keeps the whole image consistent.
+BR2_MIPS_NABI64=y
+# Pin the userland ISA to MIPS III (-mips3), i.e. the R4000 class the SoC
+# core actually implements.  Without this, modern GCC defaults the mips64
+# arch to the mips64r2 feature set and emits MIPS IV instructions such as
+# MOVZ/MOVN in libc/loader relocation code; the core then (correctly) takes
+# a Reserved-Instruction exception in the dynamic loader and /init dies
+# with SIGILL as soon as the rootfs starts executing user code.
+BR2_TARGET_OPTIMIZATION="-mips3"
+
+# --- toolchain (buildroot internal; GLIBC for mips64el n64 — the default
+#     libc for this ABI.  Experiment: does the musl-malloc-family
+#     corruption reproduce under glibc?  Same -mips3/n64 as the musl case.)
+BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
+# Kernel headers: the newest series buildroot knows (7.0.x).  The kernel
+# itself is a custom 7.1.7 tarball; headers must be at least as old as the
+# kernel, and kconfig only allows one of them anyway.  The 7.0 choice also
+# raises the hidden BR2_TOOLCHAIN_HEADERS_AT_LEAST symbol (defconfig
+# assignments to hidden symbols are silently dropped), which is what makes
+# the kernel-headers version check pass.
+BR2_KERNEL_HEADERS_7_0=y
+
+# --- console: busybox getty on ttyS0 @115200, AUTO-LOGIN as root ---------
+BR2_TARGET_GENERIC_GETTY=y
+BR2_TARGET_GENERIC_GETTY_PORT="ttyS0"
+BR2_TARGET_GENERIC_GETTY_BAUDRATE_115200=y
+BR2_TARGET_GENERIC_GETTY_OPTIONS="-n -L -l /bin/autologin"
+
+# --- rootfs handlers ------------------------------------------------------
+# /etc/profile.d/rickiii.sh (overlay) runs fastfetch + pass_magic on login
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_RICKIII_PATH)/board/rickiii/rootfs-overlay"
+# post-build compiles pass_magic.c with the target gcc into /usr/bin
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_RICKIII_PATH)/board/rickiii/post-build.sh"
+
+# --- packages -------------------------------------------------------------
+BR2_PACKAGE_FASTFETCH=y
+
+# --- rootfs = initramfs (embedded in the kernel, no external mount) ------
+BR2_TARGET_ROOTFS_INITRAMFS=y
+
+# --- Linux kernel (same release + machine patch as the "linux" case) ------
+BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_CUSTOM_TARBALL=y
+# The build script overrides this with the SHARED cache tarball
+# ($RICKIII_HOME/.cache/linux-7.1.7.tar.xz); this default resolves to a
+# file next to the case dir so the defconfig alone is also usable.
+BR2_LINUX_KERNEL_CUSTOM_TARBALL_LOCATION="$(BR2_EXTERNAL_RICKIII_PATH)/linux-7.1.7.tar.xz"
+BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_RICKIII_PATH)/board/rickiii/patches/0001-rickiii-machine.patch"
+BR2_LINUX_KERNEL_USE_CUSTOM_CONFIG=y
+BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE="$(BR2_EXTERNAL_RICKIII_PATH)/board/rickiii/kernel.config"
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_RICKIII_PATH)/board/rickiii/kernel-fragment.config"
+# Produce the ELF vmlinux (the build script hexifies it for the SoC RAM
+# at PA 0x00100000 and stamps the boot stub from kernel_entry).  Setting
+# only BR2_LINUX_KERNEL_IMAGE_TARGET_NAME does nothing here — that symbol
+# is gated on BR2_LINUX_KERNEL_IMAGE_TARGET_CUSTOM; the actual image type
+# is the "Kernel binary format" choice, so pick vmlinux directly.
+BR2_LINUX_KERNEL_VMLINUX=y
+BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_RICKIII_PATH)/board/rickiii/busybox-fragment.config"
+# Busybox hardening patches via BR2_GLOBAL_PATCH_DIR -> <dir>/<pkgname>/*.patch
+# (the old BR2_PACKAGE_BUSYBOX_PATCH symbol was removed in modern buildroot
+# and its defconfig assignment is silently dropped, leaving the ash-getstatus
+# hardening absent from every SoC image).
+BR2_GLOBAL_PATCH_DIR="$(BR2_EXTERNAL_RICKIII_PATH)/patches"

@@ -1,0 +1,39 @@
+Rick-III release package
+========================
+Release      : 0.1 (Pre-release)
+
+Contents:
+  LICENSE                        Apache License 2.0
+  NOTICE                         copyright and third-party license notices
+  source_env.bash                environment setup (RICKIII_HOME, PATH)
+  bin/                           flow scripts: buildSim, doTests, buildSoC,
+                                 runSoC, reruntest, bin2hex[.py]
+  rtl/                           core RTL: core/, fpu/, rickiii_defines.vh
+  verification/testbenches/      arch-test testbench
+  verification/rick-arch-tests/  regression suite:
+                                   release_test_list.txt (~44
+                                   cases), arch/<case>/ — each case folder
+                                   is self-contained and pre-configured
+                                   (case source + case-local kernel/),
+                                   scripts/, Makefile
+  verification/soc/              SoC testbench + selected bare-metal cases
+                                 (buildroot, coremark, dhrystone, hello,
+                                 linux, linux+32, memstress)
+  verification/third_party/      third-party components (3); see
+                                 THIRD_PARTY_VERSIONS.txt
+
+Quick start:
+  source source_env.bash
+  buildSim -d bd_release
+  doTests -list verification/rick-arch-tests/release_test_list.txt -sim bd_release -dir results
+
+Test list: one case per line.  Each arch/<case>/ folder is self-contained
+and pre-configured — the case source arch/<case>/<case>.S and its
+case-local kernel/ encode the whole configuration (caches, TLB, endian,
+mode, FPU; see the header of each <case>.S).  doTests runs every case
+locally and appends the result to <dir>/doTest.log; per-case details are
+in <dir>/<case>/doTest_<case>.result.
+
+SoC cases: buildSoC -d bd_soc, then
+  runSoC <case> -simdir bd_soc -out soc_results
+(buildroot, coremark, dhrystone, hello, linux, linux+32, memstress).

@@ -1,0 +1,21 @@
+--- a/shell/ash.c
++++ b/shell/ash.c
+@@ -4292,6 +4292,18 @@
+ 	int retval;
+ 	struct procstat *ps;
+ 
++	/*
++	 * Harden against a stale/recycled struct job reaching the wait path.
++	 * makejob() zeroes the entry and sets ps/nprocs, freejob() marks it
++	 * unused, so a job that fails these checks was never (or no longer)
++	 * a live job.  Dereferencing it reads garbage member pointers:
++	 * observed on rick-iii (n64/musl boot) as jp->ps+jp->nprocs forming
++	 * an unmapped address in getstatus(), i.e. SIGSEGV + kernel panic
++	 * during /init.  Return a sane status instead of crashing.
++	 */
++	if (!job || job->nprocs == 0 || job->nprocs > 1024 || !job->ps)
++		return 0;
++
+ 	/* Fetch last member's status */
+ 	ps = job->ps + job->nprocs - 1;
+ 	status = ps->ps_status;

@@ -1,0 +1,5 @@
+# Third-party components shipped in this release package.
+# path | pinned commit | upstream url
+verification/third_party/ahb_lite_uart16550        fc61dbb9ec435f20b80413f3fa1fd62a463d2360 https://github.com/rickliu2000/ahb_lite_uart16550
+verification/third_party/coremark                  1f483d5b8316753a742cbf5590caf5bd0a4e4777 https://github.com/eembc/coremark.git
+verification/third_party/verilog-axi               29cbd11c24006b7c2a050d95d06bf488ec46e224 git@github.com:rickliu2000/verilog-axi.git

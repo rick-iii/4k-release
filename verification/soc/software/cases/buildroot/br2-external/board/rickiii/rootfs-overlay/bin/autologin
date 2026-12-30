@@ -1,0 +1,3 @@
+#!/bin/sh
+# busybox getty -l hook: auto-login root (no password prompt)
+exec /bin/login -f root

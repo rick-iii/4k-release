@@ -1,0 +1,37 @@
+From: Rick-III buildroot flow
+Subject: [PATCH] arch/mips: add a MIPS III (R4000) CPU choice
+
+Buildroot's 64-bit CPU choices start at Generic MIPS64 (-march=mips64),
+whose ISA level legally emits MIPS IV / MIPS32r2-class instructions
+(COP1X fp ops, SPECIAL2 DCLZ/DCLO, ...) that the R4000 (MIPS III) spec
+does not define.  The Rick-III core traps them as Reserved Instruction
+and the kernel SIGILLs userspace (fastfetch 'Illegal instruction' from
+its bundled yyjson DCLO).  Add a MIPS III (R4000) CPU choice setting
+BR2_GCC_TARGET_ARCH=mips3 so the toolchain emits only MIPS III ops.
+
+--- a/arch/Config.in.mips
++++ b/arch/Config.in.mips
+@@ -99,6 +99,15 @@
+ 	  See http://www.ingenic.com/en/?xburst.html
+ config BR2_mips4
+ 	bool "MIPS IV"
++config BR2_mips_3
++	bool "MIPS III (R4000)"
++	depends on BR2_ARCH_IS_64
++	select BR2_MIPS_CPU_MIPS64
++	help
++	  The MIPS III ISA of the R4000/R4400 (the Rick-III target CPU).
++	  The generic MIPS64 level emits MIPS IV / MIPS32r2-class
++	  instructions (COP1X, SPECIAL2 DCLZ/DCLO, ...) the R4000 spec does
++	  not define and the core traps as Reserved Instruction.
+ config BR2_mips_64
+ 	bool "Generic MIPS64"
+ 	depends on BR2_ARCH_IS_64
+@@ -255,6 +264,7 @@
+ 	default "m6201"		if BR2_mips_m6250
+ 	default "p5600"		if BR2_mips_p5600
+ 	default "mips32r2"	if BR2_mips_xburst
++	default "mips3"		if BR2_mips_3
+ 	default "mips64"	if BR2_mips_64
+ 	default "mips64r2"	if BR2_mips_64r2
+ 	default "mips64r3"	if BR2_mips_64r3

@@ -1,0 +1,5 @@
+#!/bin/sh
+# The kernel config does not auto-mount devtmpfs, so /dev is empty at /init
+# time and busybox init's getty would find no ttyS0 — mount it explicitly.
+/bin/mount -t devtmpfs devtmpfs /dev 2>/dev/null
+exec /sbin/init "$@"
